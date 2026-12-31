@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -48,7 +47,6 @@ def reuse_dependencies(archive, stage):
 def build(output_dir, dependency_zip=None):
     if sys.platform != "linux" or sys.implementation.name != "cpython" or sys.version_info < (3, 13):
         raise SystemExit("Build on the target Linux distribution with CPython 3.13+ and pip.")
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     manifest = ET.parse(ROOT / "addon.xml").getroot()
     addon_id, version = manifest.get("id"), manifest.get("version")
     name = f"{addon_id}-{version}-linux-{platform.machine()}-cp{sys.version_info.major}{sys.version_info.minor}.zip"
@@ -64,7 +62,7 @@ def build(output_dir, dependency_zip=None):
         if dependency_zip is None:
             subprocess.run([sys.executable, "-m", "pip", "--disable-pip-version-check", "install",
                             "--target", str(vendor), "--ignore-installed", "--no-compile",
-                            *project["dependencies"]], check=True)
+                            "--requirement", str(ROOT / "requirements.txt")], check=True)
         else:
             reuse_dependencies(dependency_zip, stage)
         # pip-generated command scripts are not used. Keep wheel metadata, licenses,

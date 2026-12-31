@@ -22,7 +22,7 @@ Kodi を起動した後、利用者の正当に利用許可された credentials
 
 ## 配布 ZIP の生成
 
-対象と同じ Linux x86_64 / CPython 3.13 環境で、リポジトリルートから実行する。通常は依存を pip で取得してビルドする（pydtcpip の固定コミット取得には git が必要）。
+対象と同じ Linux x86_64 / CPython 3.13 環境で、リポジトリルートから実行する。ビルダーは requirements.txt の依存を pip で resources/lib に導入し、Kodi 用のディレクトリを Python 標準ライブラリ zipfile で直接 ZIP 化する。アドオン自身の setuptools / wheel ビルドは不要で、バージョンは addon.xml のみで管理する（pydtcpip の固定コミット取得には git が必要）。
 
 ```sh
 python3.13 plugin.video.pydtcpip/tools/build_zip.py --output-dir dist

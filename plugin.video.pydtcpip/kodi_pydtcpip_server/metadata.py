@@ -31,7 +31,7 @@ class ResolvedRecording:
 
 
 def load_dependency():
-    """依存宣言は pyproject.toml のみ。導入・更新処理は持たない。"""
+    """必要な依存ライブラリを読み込む。導入・更新処理は持たない。"""
     try:
         return import_module("pydtcpip")
     except (ImportError, SyntaxError, OSError) as exc:
