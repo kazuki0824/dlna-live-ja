@@ -42,7 +42,6 @@ class Config:
     bind_ip: str
     port: int
     credentials_dir: Path | None = None
-    output_authorized: bool = False
     advertised_host: str | None = None
 
     @property
@@ -64,5 +63,4 @@ class Config:
         credentials_dir = Path(translate_path(credentials)).expanduser() if credentials else None
         if credentials_dir is not None and not credentials_dir.is_absolute():
             raise ConfigError("pydtcpip のデータディレクトリは絶対パスで指定してください。")
-        return cls(bind, port, credentials_dir,
-                   addon.getSetting("output_authorized") == "true", advertised)
+        return cls(bind, port, credentials_dir, advertised)

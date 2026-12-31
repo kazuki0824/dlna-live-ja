@@ -17,7 +17,7 @@ def probe(root, python):
         port = listener.getsockname()[1]
     config = {
         "bind_ip": "127.0.0.1", "port": port,
-        "credentials_dir": None, "output_authorized": False,
+        "credentials_dir": None,
     }
     command = [python, "-I", "-S", str(root / "worker.py")]
     with subprocess.Popen(command, stdin=subprocess.PIPE, text=True, encoding="utf-8") as child:

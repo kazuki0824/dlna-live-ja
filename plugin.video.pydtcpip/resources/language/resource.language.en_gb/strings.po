@@ -23,10 +23,6 @@ msgctxt "#30007"
 msgid "pydtcpip data directory (optional)"
 msgstr "pydtcpip data directory (optional)"
 
-msgctxt "#30008"
-msgid "Authorized output only (requires external protection assessment)"
-msgstr "Authorized output only (requires external protection assessment)"
-
 msgctxt "#30009"
 msgid "Published HTTP host (optional; DNS name or IPv4)"
 msgstr "Published HTTP host (optional; DNS name or IPv4)"

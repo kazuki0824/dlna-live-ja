@@ -71,8 +71,6 @@ class RecordingService:
         if request.method == "HEAD":
             # Kodi の BrowseMetadata/Exists 用。機器の認証や受信開始は行わない。
             return web.Response(status=200, headers=MEDIA_HEADERS)
-        if not self.config.output_authorized:
-            raise web.HTTPServiceUnavailable(text="Output is disabled.")
         if self._active:
             raise web.HTTPServiceUnavailable(text="Another playback session is active.", headers={"Retry-After": "2"})
         self._active = True

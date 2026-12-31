@@ -6,6 +6,5 @@
     <setting id="advertised_host" type="text" label="30009" default="" />
     <setting id="port" type="number" label="30005" default="57080" />
     <setting id="credentials_dir" type="folder" label="30007" default="special://profile/addon_data/plugin.video.pydtcpip/" />
-    <setting id="output_authorized" type="bool" label="30008" default="false" />
   </category>
 </settings>
