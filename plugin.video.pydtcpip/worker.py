@@ -1,10 +1,32 @@
 """Standalone Python entry point, managed only by Kodi's service extension."""
 import asyncio
 import json
+import logging
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parent
+
+
+def configure_logging():
+    from kodi_pydtcpip_server.errors import error_details
+
+    def safe_record(record):
+        if record.name.startswith("kodi_pydtcpip_server."):
+            return True
+        # Dependency diagnostics may include URLs, keys, or arbitrary response text.
+        # Keep their code location and exception chain, not their untrusted message.
+        detail = error_details(record.exc_info[1]) if record.exc_info else ""
+        record.msg = "%s:%d %s"
+        record.args = (record.funcName, record.lineno, detail)
+        record.exc_info = record.exc_text = record.stack_info = None
+        return True
+
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("[plugin.video.pydtcpip] %(levelname)s %(name)s %(message)s"))
+    handler.addFilter(safe_record)
+    logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
+    logging.getLogger("kodi_pydtcpip_server").setLevel(logging.INFO)
 
 
 async def serve(config, input_fd, *, start_service):
@@ -29,6 +51,7 @@ def main():
         raise RuntimeError("Python version does not match bundle")
     # -I -S suppresses user/system site-packages; the bundle is the only package root.
     sys.path[:0] = [str(ROOT / "resources" / "lib"), str(ROOT)]
+    configure_logging()
     from kodi_pydtcpip_server.config import Config
     from kodi_pydtcpip_server.metadata import load_dependency
     from kodi_pydtcpip_server.catalog import catalog
@@ -51,5 +74,11 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"[plugin.video.pydtcpip] worker startup/serve failure: {type(exc).__name__}", file=sys.stderr)
+        # Imports may fail before the add-on is on sys.path.
+        try:
+            from kodi_pydtcpip_server.errors import error_details
+            detail = error_details(exc)
+        except ImportError:
+            detail = type(exc).__name__
+        print(f"[plugin.video.pydtcpip] worker startup/serve failure: {detail}", file=sys.stderr)
         sys.exit(1)

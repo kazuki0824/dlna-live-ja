@@ -5,7 +5,7 @@ import logging
 from aiohttp import web
 
 from .config import Config, RESOURCE_PREFIX
-from .errors import PlaybackError
+from .errors import PlaybackError, error_details
 from .metadata import load_dependency, resolve_recording
 from .selection import SelectionError
 from .source import make_source
@@ -60,35 +60,49 @@ class RecordingService:
                             content_type="text/html", headers={"Cache-Control": "no-store"})
 
     async def handle(self, request):
+        _LOGGER.info("Playback request method=%s", request.method)
         filename = request.match_info["filename"]
         if not filename.endswith(".ts") or len(filename) > 80 or any(c in filename for c in "/\\\x00\r\n"):
+            _LOGGER.warning("Playback rejected status=404 reason=invalid_filename")
             raise web.HTTPNotFound()
         try:
             selection = resource_selection(request.match_info["token"])
         except SelectionError:
+            _LOGGER.warning("Playback rejected status=404 reason=invalid_selection")
             raise web.HTTPNotFound() from None
-        _check_range(request)
+        try:
+            _check_range(request)
+        except web.HTTPException as exc:
+            _LOGGER.warning("Playback rejected status=%d reason=unsupported_seek", exc.status)
+            raise
         if request.method == "HEAD":
             # Kodi の BrowseMetadata/Exists 用。機器の認証や受信開始は行わない。
+            _LOGGER.info("Playback HEAD status=200")
             return web.Response(status=200, headers=MEDIA_HEADERS)
         if self._active:
+            _LOGGER.warning("Playback rejected status=503 reason=session_active")
             raise web.HTTPServiceUnavailable(text="Another playback session is active.", headers={"Retry-After": "2"})
         self._active = True
         response = web.StreamResponse(status=200, headers=MEDIA_HEADERS)
         response.force_close()
         sent = 0
+        stage = "metadata"
         try:
             # 初回チャンクまでは有限時間。長尺録画全体には総時間制限を付けない。
             async with asyncio.timeout(self.startup_timeout) as initial_deadline:
                 selected = await self.resolve(selection)
+                stage = "source_setup"
+                _LOGGER.info("Playback metadata resolved")
                 source = self.source_factory(self.config, selected)
+                stage = "upstream_stream"
 
                 async def on_data(data: bytes):
-                    nonlocal sent
+                    nonlocal sent, stage
                     if not isinstance(data, bytes):
                         raise PlaybackError("Invalid media data.")
                     if not data:
                         return
+                    stage = "downstream_write"
                     if not response.prepared:
                         await response.prepare(request)
                         initial_deadline.reschedule(None)
@@ -97,20 +111,28 @@ class RecordingService:
                         chunk = data[pos:pos + 65536]
                         async with asyncio.timeout(self.write_timeout):
                             await response.write(chunk)
+                        if sent == 0:
+                            _LOGGER.info("Playback first data status=200")
                         sent += len(chunk)
                         await asyncio.sleep(0)
+                    stage = "upstream_stream"
 
                 result = await source(on_data)
+            stage = "transfer_completion"
             if not sent or result != sent:
+                _LOGGER.warning("Playback incomplete transfer bytes_sent=%d", sent)
                 raise PlaybackError("Incomplete media transfer.")
             async with asyncio.timeout(self.write_timeout):
                 await response.write_eof()
+            _LOGGER.info("Playback completed bytes_sent=%d", sent)
             return response
         except asyncio.CancelledError:
             # handler_cancellation によりクライアント切断・Kodi 終了で上流の async context も解放。
+            _LOGGER.info("Playback cancelled stage=%s bytes_sent=%d", stage, sent)
             raise
-        except Exception:
-            _LOGGER.warning("Recording playback failed (no device URL, credentials or content logged)")
+        except Exception as exc:
+            _LOGGER.warning("Playback failed stage=%s status=%s bytes_sent=%d error=%s",
+                            stage, "aborted" if response.prepared else "502", sent, error_details(exc))
             if not response.prepared:
                 raise web.HTTPBadGateway(text="Recording is unavailable.") from None
             # 途中失敗を正常な chunked EOF として伝えない。
@@ -129,6 +151,7 @@ async def start(config: Config, **kwargs):
     try:
         await runner.setup()
         await web.TCPSite(runner, config.bind_ip, config.port).start()
+        _LOGGER.info("Playback listener ready port=%d", config.port)
         return runner
     except BaseException:
         await runner.cleanup()
