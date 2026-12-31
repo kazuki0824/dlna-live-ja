@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="plugin.video.pydtcpip" name="DTCP-IP recording provider (development)" version="0.3.5" provider-name="Development">
+  <requires>
+    <import addon="xbmc.python" version="3.0.0" />
+  </requires>
+  <extension point="xbmc.python.pluginsource" library="default.py">
+    <provides>video</provides>
+  </extension>
+  <extension point="xbmc.service" library="service.py" />
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Recording provider for Kodi's built-in UPnP server (development)</summary>
+    <summary lang="ja_JP">Kodi 標準 UPnP サーバー向け録画提供拡張（開発版）</summary>
+    <description lang="en_GB">Uses Kodi's native UPnP catalog and pydtcpip's receive API. Real device and output protection conformance not verified.</description>
+    <description lang="ja_JP">Kodi 標準 UPnP 一覧と pydtcpip の受信 API を利用。実機動作と出力保護適合性は未検証。</description>
+    <platform>linux</platform>
+  </extension>
+</addon>
