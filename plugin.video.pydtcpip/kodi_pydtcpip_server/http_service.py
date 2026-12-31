@@ -1,6 +1,5 @@
 """Kodi DMS が公開する HTTP リソースの提供。UPnP サーバーは実装しない。"""
 import asyncio
-from collections.abc import Callable
 import logging
 
 from aiohttp import web
@@ -65,7 +64,7 @@ class RecordingService:
         if not filename.endswith(".ts") or len(filename) > 80 or any(c in filename for c in "/\\\x00\r\n"):
             raise web.HTTPNotFound()
         try:
-            selection = resource_selection(self.config, request.match_info["token"])
+            selection = resource_selection(request.match_info["token"])
         except SelectionError:
             raise web.HTTPNotFound() from None
         _check_range(request)

@@ -11,10 +11,6 @@ msgctxt "#30002"
 msgid "Enable provider (restart Kodi)"
 msgstr "提供サービスを有効化（Kodi 再起動）"
 
-msgctxt "#30003"
-msgid "Native Kodi UPnP device / folder path"
-msgstr "Kodi 標準 UPnP 機器・フォルダーのパス"
-
 msgctxt "#30004"
 msgid "Kodi VM LAN IPv4 address"
 msgstr "Kodi VM の LAN IPv4 アドレス"

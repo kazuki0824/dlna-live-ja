@@ -1,14 +1,12 @@
 """認可された既存ライブラリ利用の境界。資格情報の取得・生成は行わない。"""
-from .metadata import ResolvedRecording, load_dependency
+from .metadata import load_dependency
 from .errors import PlaybackError
 
 
-def make_source(resolved: ResolvedRecording, *, library=None, store=None):
+def make_source(resource, *, library=None, store=None):
     """選択済み録画を既存の視聴 API で受信する。Move は使用しない。"""
     api = library if library is not None else load_dependency()
-    resource = resolved.resource
-    if (resource is None or not resolved.info.has_original_resource
-            or not resolved.info.has_dtcp_resource or not resource.protocol_info.is_dtcp):
+    if resource is None or not resource.protocol_info.is_dtcp:
         raise PlaybackError("対応する原画質の視聴用リソースがありません。")
 
     # 開発環境で正当に利用を許可された資格情報が既に構成済みであることが前提。

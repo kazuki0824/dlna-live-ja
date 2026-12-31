@@ -20,9 +20,6 @@ def stage_addon(stage):
         shutil.copy2(ROOT / name, stage / name)
     for name in ("kodi_pydtcpip_server", "resources"):
         shutil.copytree(ROOT / name, stage / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "lib", "bundle.json"))
-    (stage / "tools").mkdir()
-    for name in ("provision.py", "source_entries.py"):
-        shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)
     (stage / "resources" / "bundle.json").write_text(json.dumps({
         "python": list(sys.version_info[:2]),
         "platform": platform.system(),
@@ -31,7 +28,7 @@ def stage_addon(stage):
 
 
 def reuse_dependencies(archive, stage):
-    # The 0.3.4 dependency bundle is unchanged for this source-management release.
+    # Reuse the unchanged, verified dependency bundle when explicitly requested.
     with archive.open("rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != DEPENDENCY_ZIP_SHA256:
             raise RuntimeError("Unexpected dependency ZIP checksum")

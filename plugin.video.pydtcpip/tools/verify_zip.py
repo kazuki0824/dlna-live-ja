@@ -16,7 +16,6 @@ def probe(root, python):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     config = {
-        "upnp_path": "upnp://test-only/", "source_udn": "test-only",
         "bind_ip": "127.0.0.1", "port": port,
         "credentials_dir": None, "output_authorized": False,
     }

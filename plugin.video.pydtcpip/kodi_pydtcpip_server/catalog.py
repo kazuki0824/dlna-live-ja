@@ -34,7 +34,7 @@ def duration_seconds(value: str | None) -> int | None:
 
 async def catalog(config: Config, url: str, *, library=None) -> list[Entry]:
     api = library if library is not None else load_dependency()
-    selected = requested_folder(config, url)
+    selected = requested_folder(url)
     try:
         async with asyncio.timeout(35):
             async with api.DLNAClient(timeout=8.0) as client:

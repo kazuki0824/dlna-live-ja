@@ -3,9 +3,6 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address, AddressValueError
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
-
-from .selection import Selection, SelectionError, normalize_udn, parse_selection
 
 ADDON_ID = "plugin.video.pydtcpip"
 PLUGIN_ROOT = f"plugin://{ADDON_ID}/"
@@ -14,21 +11,6 @@ RESOURCE_PREFIX = "/pydtcpip/"
 
 class ConfigError(ValueError):
     """利用者設定が不足・不正。"""
-
-
-def parse_folder_path(path: str) -> tuple[str, Selection | None]:
-    try:
-        if not isinstance(path, str) or any(ord(c) < 32 or ord(c) == 127 for c in path):
-            raise SelectionError("invalid path")
-        p = urlsplit(path)
-        if not path.startswith("upnp://") or p.scheme != "upnp" or not p.netloc or p.query or p.fragment:
-            raise SelectionError("invalid path")
-        udn = normalize_udn(p.netloc)
-        if p.path in ("", "/", "/0", "/0/"):
-            return udn, None
-        return udn, parse_selection(path)
-    except (ValueError, SelectionError) as exc:
-        raise ConfigError("Kodi の UPnP 機器・フォルダーパスが不正です。") from exc
 
 
 def _ipv4(value: str) -> str:
@@ -57,8 +39,6 @@ def resource_host(value: str) -> str:
 
 @dataclass(frozen=True)
 class Config:
-    upnp_path: str
-    source_udn: str
     bind_ip: str
     port: int
     credentials_dir: Path | None = None
@@ -71,12 +51,6 @@ class Config:
 
     @classmethod
     def from_addon(cls, addon, translate_path=lambda x: x):
-        path = addon.getSetting("upnp_path").strip()
-        udn = ""
-        if path:
-            udn, folder = parse_folder_path(path)
-            from .uris import native_path
-            path = native_path(udn, folder.object_id if folder else None)
         bind = _ipv4(addon.getSetting("bind_ip"))
         advertised = addon.getSetting("advertised_host").strip()
         advertised = resource_host(advertised) if advertised else None
@@ -90,5 +64,5 @@ class Config:
         credentials_dir = Path(translate_path(credentials)).expanduser() if credentials else None
         if credentials_dir is not None and not credentials_dir.is_absolute():
             raise ConfigError("pydtcpip のデータディレクトリは絶対パスで指定してください。")
-        return cls(path, udn, bind, port, credentials_dir,
+        return cls(bind, port, credentials_dir,
                    addon.getSetting("output_authorized") == "true", advertised)

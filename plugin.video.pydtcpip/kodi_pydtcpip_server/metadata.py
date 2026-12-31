@@ -1,7 +1,5 @@
 """選択された1件に限定し、pydtcpip の既存 API で不足情報を補う。"""
 import asyncio
-from typing import Any
-from dataclasses import dataclass
 from importlib import import_module
 
 from .selection import Selection, SelectionError, normalize_udn
@@ -13,21 +11,6 @@ class LookupErrorBase(RuntimeError):
 
 class DependencyUnavailable(LookupErrorBase):
     """必要な依存ライブラリが実行環境にない。"""
-
-
-@dataclass(frozen=True)
-class RecordingInfo:
-    title: str
-    device_name: str
-    duration: str | None
-    has_dtcp_resource: bool
-    has_original_resource: bool
-
-
-@dataclass(frozen=True)
-class ResolvedRecording:
-    info: RecordingInfo
-    resource: Any
 
 
 def load_dependency():
@@ -53,7 +36,7 @@ def is_recorded_video(item):
         for key, value in resource.protocol_info.content_type_parameters.items())
 
 
-async def resolve_recording(selection: Selection, *, library=None) -> ResolvedRecording:
+async def resolve_recording(selection: Selection, *, library=None):
     """既存 UPnP 選択の UDN と object ID を照合し、BrowseMetadata のみ実行する。"""
     api = library if library is not None else load_dependency()
     try:
@@ -81,21 +64,11 @@ async def resolve_recording(selection: Selection, *, library=None) -> ResolvedRe
                 if not is_recorded_video(item):
                     raise LookupErrorBase("選択対象は録画映像ではありません。")
                 original = item.original_resource
-                info = RecordingInfo(
-                    title=item.title,
-                    device_name=server.description.friendly_name,
-                    duration=item.duration,
-                    has_dtcp_resource=any(res.protocol_info.is_dtcp for res in item.resources),
-                    has_original_resource=original is not None,
-                )
-                return ResolvedRecording(info, original)
+                if original is None:
+                    raise LookupErrorBase("対応する原画質の視聴用リソースがありません。")
+                return original
     except TimeoutError as exc:
         raise LookupErrorBase("録画情報の取得がタイムアウトしました。") from exc
     except api.PyDTCPIPError as exc:
         # 機器の URL や通信内容を UI/ログに展開しない。
         raise LookupErrorBase("DLNA 機器から録画情報を取得できませんでした。") from exc
-
-
-async def lookup_recording(selection: Selection, *, library=None) -> RecordingInfo:
-    """従来のメタデータ参照用 API。"""
-    return (await resolve_recording(selection, library=library)).info
