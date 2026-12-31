@@ -76,7 +76,8 @@ class RecordingService:
             _LOGGER.warning("Playback rejected status=%d reason=unsupported_seek", exc.status)
             raise
         if request.method == "HEAD":
-            # Kodi の BrowseMetadata/Exists 用。機器の認証や受信開始は行わない。
+            # Kodi の BrowseMetadata/Exists 用。録画一覧の各項目で再探索しない。
+            # 長さの照会を省く HEAD では Content-Length を捏造しない。
             _LOGGER.info("Playback HEAD status=200")
             return web.Response(status=200, headers=MEDIA_HEADERS)
         if self._active:
@@ -92,7 +93,16 @@ class RecordingService:
             async with asyncio.timeout(self.startup_timeout) as initial_deadline:
                 selected = await self.resolve(selection)
                 stage = "source_setup"
-                _LOGGER.info("Playback metadata resolved")
+                # Resource.cleartext_size は DLNA の復号後サイズ。res@size は暗号化
+                # HTTP 本体のサイズであり転用しない。Kodi 標準 DMS は未知長の
+                # HTTP リソースを 0 バイトとして扱うため、正確な長さがあれば通知。
+                reported_size = selected.cleartext_size
+                expected = (reported_size if type(reported_size) is int
+                            and 0 < reported_size <= 2**63 - 1 else None)
+                if expected is not None:
+                    response.content_length = expected
+                _LOGGER.info("Playback metadata resolved content_length=%s",
+                             expected if expected is not None else "unknown")
                 source = self.source_factory(self.config, selected)
                 stage = "upstream_stream"
 
@@ -103,6 +113,10 @@ class RecordingService:
                     if not data:
                         return
                     stage = "downstream_write"
+                    if expected is not None and sent + len(data) > expected:
+                        _LOGGER.warning("Playback length exceeded expected_bytes=%d bytes_received=%d",
+                                        expected, sent + len(data))
+                        raise PlaybackError("Media exceeds reported content length.")
                     if not response.prepared:
                         await response.prepare(request)
                         initial_deadline.reschedule(None)
@@ -119,8 +133,9 @@ class RecordingService:
 
                 result = await source(on_data)
             stage = "transfer_completion"
-            if not sent or result != sent:
-                _LOGGER.warning("Playback incomplete transfer bytes_sent=%d", sent)
+            if not sent or result != sent or (expected is not None and sent != expected):
+                _LOGGER.warning("Playback incomplete transfer bytes_sent=%d expected_bytes=%s",
+                                sent, expected if expected is not None else "unknown")
                 raise PlaybackError("Incomplete media transfer.")
             async with asyncio.timeout(self.write_timeout):
                 await response.write_eof()
