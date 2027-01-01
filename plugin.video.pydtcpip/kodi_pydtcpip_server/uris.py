@@ -2,7 +2,7 @@
 import base64
 import binascii
 import re
-from urllib.parse import quote
+from decimal import Decimal
 
 from .config import PLUGIN_ROOT, Config
 from .selection import Selection, SelectionError, normalize_udn
@@ -45,18 +45,24 @@ def requested_folder(url: str) -> Selection | None:
     return Selection(udn, decode_id(token, allow_root=True))
 
 
-def _filename(title: str) -> str:
-    # ID は別セグメントに保持。題名は表示補助であり識別・認証には使わない。
-    title = re.sub(r"[\x00-\x1f\x7f/\\?#|:;%]", "_", title).strip(" .")
-    # Kodi ServeFile の /.. 検査にも抵触しないようにする。
-    title = title.replace("..", "_")[:60] or "recording"
-    return quote(title, safe="-_.~") + ".ts"
+# A finite VOD playlist must declare the reported duration; do not invent it.
+def reported_duration(value: str | None) -> Decimal | None:
+    if not value:
+        return None
+    match = re.fullmatch(r"([0-9]{1,8}):([0-5]?[0-9]):([0-5]?[0-9](?:\.[0-9]{1,6})?)", value)
+    if match is None:
+        return None
+    hours, minutes, seconds = match.groups()
+    duration = int(hours) * 3600 + int(minutes) * 60 + Decimal(seconds)
+    return duration if 0 < duration <= 2**31 - 1 else None
 
 
-def recording_uri(config: Config, selection: Selection, title: str) -> str:
+def recording_uri(config: Config, selection: Selection, duration: Decimal | None) -> str:
     if normalize_udn(selection.udn) != selection.udn or selection.object_id == "0":
         raise SelectionError("提供対象機器が一致しません。")
-    return config.resource_root + "recording/" + selection.udn + "." + encode_id(selection.object_id) + "/" + _filename(title)
+    root = config.resource_root + "recording/" + selection.udn + "." + encode_id(selection.object_id) + "/"
+    # Missing duration: keep the recording listed and retain the legacy raw TS resource.
+    return root + (format(duration, "f") + "/index.m3u8" if duration else "stream.ts")
 
 
 def resource_selection(token: str) -> Selection:

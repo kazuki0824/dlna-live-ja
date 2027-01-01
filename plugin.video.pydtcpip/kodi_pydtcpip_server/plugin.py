@@ -17,11 +17,12 @@ def run(argv, xbmc, xbmcgui, xbmcplugin, addon, xbmcvfs) -> None:
             li = xbmcgui.ListItem(label=entry.label, path=entry.uri, offscreen=True)
             if not entry.folder:
                 li.setProperty("IsPlayable", "true")
-                li.setMimeType("video/mp2t")
+                li.setMimeType("application/vnd.apple.mpegurl" if entry.uri.endswith(".m3u8") else "video/mp2t")
                 li.setContentLookup(False)
                 # VideoInfoTag に他の URL を持たせない。UPnP BuildObject がパスを上書きし得るため。
                 tag = li.getVideoInfoTag()
                 tag.setTitle(entry.label)
+                tag.setMediaType("movie")
                 if entry.duration is not None:
                     tag.setDuration(entry.duration)
             items.append((entry.uri, li, entry.folder))

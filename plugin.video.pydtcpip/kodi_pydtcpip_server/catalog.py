@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from .config import Config
 from .metadata import load_dependency, is_recorded_video
 from .selection import Selection, SelectionError, normalize_udn
-from .uris import folder_uri, recording_uri, requested_folder
+from .uris import folder_uri, recording_uri, reported_duration, requested_folder
 
 
 class CatalogError(RuntimeError):
@@ -19,17 +19,6 @@ class Entry:
     uri: str
     folder: bool
     duration: int | None = None
-
-
-def duration_seconds(value: str | None) -> int | None:
-    if not value:
-        return None
-    try:
-        h, m, s = value.split(":")
-        total = int(h) * 3600 + int(m) * 60 + int(float(s))
-        return total if total > 0 else None
-    except (ValueError, OverflowError):
-        return None
 
 
 async def catalog(config: Config, url: str, *, library=None) -> list[Entry]:
@@ -72,9 +61,11 @@ async def catalog(config: Config, url: str, *, library=None) -> list[Entry]:
                             entry = Entry(item.title or item.id, folder_uri(selection), True)
                         elif (isinstance(item, api.Recording) and is_recorded_video(item)
                               and item.original_resource is not None):
+                            duration = (reported_duration(item.original_resource.attributes.get("duration"))
+                                        or reported_duration(item.duration))
                             entry = Entry(item.title or item.id,
-                                          recording_uri(config, selection, item.title or item.id),
-                                          False, duration_seconds(item.duration))
+                                          recording_uri(config, selection, duration),
+                                          False, int(duration) if duration else None)
                         else:
                             continue
                     except (SelectionError, UnicodeError):

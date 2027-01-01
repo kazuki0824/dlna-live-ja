@@ -53,6 +53,96 @@ def probe(root, python):
     print("PASS: extracted ZIP, isolated dependency imports, loopback HTTP, shutdown on EOF")
 
 
+def contracts(root):
+    """Exercise the extracted implementation with synthetic TS bytes, never a real recorder."""
+    import asyncio
+    import types
+    import xml.etree.ElementTree as ET
+    from decimal import Decimal
+    sys.path[:0] = [str(root / "resources" / "lib"), str(root)]
+    from aiohttp import ClientSession
+    from kodi_pydtcpip_server.config import Config, PLUGIN_ROOT
+    from kodi_pydtcpip_server.shares import register_sources
+    from kodi_pydtcpip_server.selection import Selection
+    from kodi_pydtcpip_server.uris import recording_uri, reported_duration
+    from kodi_pydtcpip_server.http_service import start
+
+    assert reported_duration("1:02:03.125") == Decimal("3723.125")
+    assert reported_duration("0:04:33") == Decimal("273")
+    assert all(reported_duration(v) is None for v in (None, "0:00:00", "1:99:00", "bad", "0:00:NaN"))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sources.xml"
+        path.write_text('<sources><video><source><name>EDCB</name><path>nfs://edcb/recordings/</path><allowsharing>true</allowsharing></source></video></sources>')
+        resource = "http://192.0.2.1:57080/pydtcpip/"
+        assert register_sources(path, resource)
+        before = path.read_bytes()
+        assert not register_sources(path, resource)
+        assert before == path.read_bytes()
+        assert register_sources(path, "http://192.0.2.2:57080/pydtcpip/")
+        tree = ET.parse(path)
+        assert tree.findtext("video/source/path") == "nfs://edcb/recordings/"
+        assert [s.findtext("path") for s in tree.findall("video/source")] == ["nfs://edcb/recordings/", PLUGIN_ROOT]
+        assert [s.findtext("path") for s in tree.findall("files/source")] == ["http://192.0.2.2:57080/pydtcpip/"]
+        path.write_bytes(b"<invalid>")
+        try:
+            register_sources(path, resource)
+        except ET.ParseError:
+            pass
+        else:
+            raise AssertionError("invalid XML overwritten")
+        assert path.read_bytes() == b"<invalid>"
+
+    async def http_contract():
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        config = Config("127.0.0.1", port)
+        data = b"\x47" + b"\x00" * 187
+        calls = []
+
+        async def resolve(selection):
+            calls.append(selection)
+            return types.SimpleNamespace(cleartext_size=len(data) if selection.object_id == "known" else None)
+
+        def source_factory(config, selected):
+            async def source(on_data):
+                await on_data(data)
+                return len(data)
+            return source
+
+        runner = await start(config, resolve=resolve, source_factory=source_factory)
+        try:
+            async with ClientSession() as client:
+                for object_id in ("unknown", "known"):
+                    selection = Selection("test-recorder", object_id)
+                    manifest = recording_uri(config, selection, Decimal("8.021"))
+                    async with client.head(manifest) as response:
+                        assert response.status == 200
+                        size = int(response.headers["Content-Length"])
+                    async with client.get(manifest) as response:
+                        assert response.status == 200
+                        body = await response.text()
+                        assert len(body.encode()) == size
+                        assert "#EXT-X-TARGETDURATION:9" in body and "#EXTINF:8.021," in body
+                        assert body.endswith("#EXT-X-ENDLIST\n")
+                        segment = next(line for line in body.splitlines() if line.startswith("http://"))
+                    assert len(calls) == (1 if object_id == "known" else 0)
+                    async with client.get(segment, headers={"Range": "bytes=0-"}) as response:
+                        assert response.status == 200
+                        assert (response.headers.get("Content-Length") == str(len(data))) == (object_id == "known")
+                        assert await response.read() == data
+                    assert calls[-1] == selection
+                assert recording_uri(config, Selection("test-recorder", "unknown"), None).endswith("/stream.ts")
+                async with client.get(manifest.replace("/8.021/", "/0/")) as response:
+                    assert response.status == 404
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(http_contract())
+    print("PASS: standard source registration, preservation/idempotence, HLS manifest HEAD/GET, known/unknown TS EOF")
+
+
+
 def verify(archive):
     with tempfile.TemporaryDirectory() as tmp:
         with zipfile.ZipFile(archive) as z:
@@ -73,7 +163,11 @@ def verify(archive):
         )
         subprocess.run([sys.executable, "-I", "-S", "-c", script, str(vendor)], check=True)
         probe(root, sys.executable)
+        subprocess.run([sys.executable, "-I", "-S", __file__, "--contracts", str(root)], check=True)
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]))
+    if sys.argv[1] == "--contracts":
+        contracts(Path(sys.argv[2]))
+    else:
+        verify(Path(sys.argv[1]))

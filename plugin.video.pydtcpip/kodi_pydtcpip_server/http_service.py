@@ -1,6 +1,8 @@
 """Kodi DMS が公開する HTTP リソースの提供。UPnP サーバーは実装しない。"""
 import asyncio
 import logging
+import re
+from decimal import Decimal, ROUND_CEILING
 
 from aiohttp import web
 
@@ -45,10 +47,11 @@ class RecordingService:
         self.source_factory = source_factory
         self.startup_timeout = startup_timeout
         self.write_timeout = write_timeout
-        self._active = False
+        self._session = asyncio.Lock()
 
     def application(self) -> web.Application:
         app = web.Application()
+        app.router.add_get(RESOURCE_PREFIX + "recording/{token}/{duration}/index.m3u8", self.manifest)
         app.router.add_get(RESOURCE_PREFIX + "recording/{token}/{filename}", self.handle)
         # ルートは Kodi で HTTP ソース共有許可を設定するためのもの。
         # 一覧は plugin source から提供し、ここでは独自 HTTP 一覧を二重実装しない。
@@ -58,6 +61,28 @@ class RecordingService:
     async def root(self, request):
         return web.Response(text="<html><body>Recording resources; use Kodi video add-on for browsing.</body></html>",
                             content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    async def manifest(self, request):
+        token = request.match_info["token"]
+        value = request.match_info["duration"]
+        try:
+            resource_selection(token)
+        except SelectionError:
+            raise web.HTTPNotFound() from None
+        if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,6})?", value):
+            raise web.HTTPNotFound()
+        duration = Decimal(value)
+        if not 0 < duration <= 2**31 - 1:
+            raise web.HTTPNotFound()
+        # DMS proxies only this small, known-length representation. Use the
+        # configured server address, never the client-supplied Host header.
+        ts = self.config.resource_root + "recording/" + token + "/stream.ts"
+        target = duration.to_integral_value(rounding=ROUND_CEILING)
+        body = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n"
+                f"#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+                f"#EXTINF:{value},\n{ts}\n#EXT-X-ENDLIST\n")
+        return web.Response(text=body, content_type="application/vnd.apple.mpegurl",
+                            headers={"Cache-Control": "no-store"})
 
     async def handle(self, request):
         _LOGGER.info("Playback request method=%s", request.method)
@@ -80,10 +105,15 @@ class RecordingService:
             # 長さの照会を省く HEAD では Content-Length を捏造しない。
             _LOGGER.info("Playback HEAD status=200")
             return web.Response(status=200, headers=MEDIA_HEADERS)
-        if self._active:
+        # Kodi may cancel an initial probe and immediately open the stream again.
+        # Wait briefly for the cancelled upstream context to finish; never run two
+        # upstream transfers concurrently.
+        try:
+            async with asyncio.timeout(2):
+                await self._session.acquire()
+        except TimeoutError:
             _LOGGER.warning("Playback rejected status=503 reason=session_active")
-            raise web.HTTPServiceUnavailable(text="Another playback session is active.", headers={"Retry-After": "2"})
-        self._active = True
+            raise web.HTTPServiceUnavailable(text="Another playback session is active.", headers={"Retry-After": "2"}) from None
         response = web.StreamResponse(status=200, headers=MEDIA_HEADERS)
         response.force_close()
         sent = 0
@@ -94,8 +124,7 @@ class RecordingService:
                 selected = await self.resolve(selection)
                 stage = "source_setup"
                 # Resource.cleartext_size は DLNA の復号後サイズ。res@size は暗号化
-                # HTTP 本体のサイズであり転用しない。Kodi 標準 DMS は未知長の
-                # HTTP リソースを 0 バイトとして扱うため、正確な長さがあれば通知。
+                # HTTP 本体のサイズであり転用しない。長さが正確に分かる場合だけ通知。
                 reported_size = selected.cleartext_size
                 expected = (reported_size if type(reported_size) is int
                             and 0 < reported_size <= 2**63 - 1 else None)
@@ -156,7 +185,7 @@ class RecordingService:
                 transport.abort()
             return response
         finally:
-            self._active = False
+            self._session.release()
 
 
 async def start(config: Config, **kwargs):

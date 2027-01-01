@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from .config import Config, ConfigError
+from .shares import register_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -84,8 +85,17 @@ def run(xbmc, addon, xbmcvfs):
         return
     try:
         config = Config.from_addon(addon, xbmcvfs.translatePath)
+        # Kodi loads CMediaSourceSettings only when loading the profile.
+        # RestartApp is handled by the standard Linux kodi launcher (exit 65).
+        path = Path(xbmcvfs.translatePath("special://profile/sources.xml"))
+        if register_sources(path, config.resource_root):
+            xbmc.log("[plugin.video.pydtcpip] standard shared sources registered; restarting Kodi", xbmc.LOGINFO)
+            xbmc.executebuiltin("RestartApp")
+            return
         serve(config, xbmc.Monitor())
     except ConfigError:
         xbmc.log("[plugin.video.pydtcpip] invalid configuration or incompatible/missing dependency bundle", xbmc.LOGERROR)
+    except (OSError, ValueError, SyntaxError):
+        xbmc.log("[plugin.video.pydtcpip] cannot register standard shared sources; check sources.xml", xbmc.LOGERROR)
     except Exception:
         xbmc.log("[plugin.video.pydtcpip] recording worker failed; check system Python and listener", xbmc.LOGERROR)

@@ -22,7 +22,3 @@ msgstr "HTTP リソース用ポート"
 msgctxt "#30007"
 msgid "pydtcpip data directory (optional)"
 msgstr "pydtcpip データディレクトリ（任意）"
-
-msgctxt "#30009"
-msgid "Published HTTP host (optional; DNS name or IPv4)"
-msgstr "公開用HTTPホスト（任意・DNS名またはIPv4）"
