@@ -47,7 +47,7 @@ def requested_folder(url: str) -> Selection | None:
 
 # A finite VOD playlist must declare the reported duration; do not invent it.
 def reported_duration(value: str | None) -> Decimal | None:
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     match = re.fullmatch(r"([0-9]{1,8}):([0-5]?[0-9]):([0-5]?[0-9](?:\.[0-9]{1,6})?)", value)
     if match is None:
@@ -57,12 +57,18 @@ def reported_duration(value: str | None) -> Decimal | None:
     return duration if 0 < duration <= 2**31 - 1 else None
 
 
-def recording_uri(config: Config, selection: Selection, duration: Decimal | None) -> str:
+def reported_size(value) -> int | None:
+    return value if type(value) is int and 0 < value <= 2**63 - 1 else None
+
+
+def recording_uri(config: Config, selection: Selection, duration: Decimal | None,
+                  cleartext_size: int | None) -> str:
     if normalize_udn(selection.udn) != selection.udn or selection.object_id == "0":
         raise SelectionError("提供対象機器が一致しません。")
     root = config.resource_root + "recording/" + selection.udn + "." + encode_id(selection.object_id) + "/"
-    # Missing duration: keep the recording listed and retain the legacy raw TS resource.
-    return root + (format(duration, "f") + "/index.m3u8" if duration else "stream.ts")
+    if reported_size(cleartext_size) is not None:
+        return root + "stream.ts"
+    return root + (format(duration, "f") if duration else "live") + "/index.m3u8"
 
 
 def resource_selection(token: str) -> Selection:

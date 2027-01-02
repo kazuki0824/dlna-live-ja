@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import re
+import time
 from decimal import Decimal, ROUND_CEILING
 
 from aiohttp import web
@@ -11,7 +12,8 @@ from .errors import PlaybackError, error_details
 from .metadata import load_dependency, resolve_recording
 from .selection import SelectionError
 from .source import make_source
-from .uris import resource_selection
+from .uris import resource_selection, reported_size
+from .live_hls import LiveHLS, IDLE_TIMEOUT, PLAYLIST_TYPE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,10 +50,14 @@ class RecordingService:
         self.startup_timeout = startup_timeout
         self.write_timeout = write_timeout
         self._session = asyncio.Lock()
+        self._live_lock = asyncio.Lock()
+        self._live = None
 
     def application(self) -> web.Application:
         app = web.Application()
         app.router.add_get(RESOURCE_PREFIX + "recording/{token}/{duration}/index.m3u8", self.manifest)
+        app.router.add_get(RESOURCE_PREFIX + "recording/{token}/live/{session}/{filename}", self.live_segment)
+        app.cleanup_ctx.append(self.live_lifecycle)
         app.router.add_get(RESOURCE_PREFIX + "recording/{token}/{filename}", self.handle)
         # ルートは Kodi で HTTP ソース共有許可を設定するためのもの。
         # 一覧は plugin source から提供し、ここでは独自 HTTP 一覧を二重実装しない。
@@ -66,9 +72,25 @@ class RecordingService:
         token = request.match_info["token"]
         value = request.match_info["duration"]
         try:
-            resource_selection(token)
+            selection = resource_selection(token)
         except SelectionError:
             raise web.HTTPNotFound() from None
+        if value == "live":
+            if request.method == "HEAD":
+                return web.Response(status=200, headers={"Content-Type": PLAYLIST_TYPE, "Cache-Control": "no-store"})
+            async with self._live_lock:
+                live = self._live
+                if live is not None and (live.token != token or live.final_requested or live.failed):
+                    await self.close_live()
+                    live = None
+                if live is None:
+                    live = self._live = LiveHLS(token, selection, self.config.resource_root,
+                                                self._session, self.resolve,
+                                                lambda resource: self.source_factory(self.config, resource))
+                live.touch()
+            body = await live.playlist()
+            return web.Response(text=body, content_type=PLAYLIST_TYPE,
+                                headers={"Cache-Control": "no-store"})
         if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,6})?", value):
             raise web.HTTPNotFound()
         duration = Decimal(value)
@@ -81,8 +103,35 @@ class RecordingService:
         body = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n"
                 f"#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
                 f"#EXTINF:{value},\n{ts}\n#EXT-X-ENDLIST\n")
-        return web.Response(text=body, content_type="application/vnd.apple.mpegurl",
+        return web.Response(text=body, content_type=PLAYLIST_TYPE,
                             headers={"Cache-Control": "no-store"})
+
+    async def live_segment(self, request):
+        live = self._live
+        if live is None or live.token != request.match_info["token"] or live.id != request.match_info["session"]:
+            raise web.HTTPNotFound()
+        return live.segment(request.match_info["filename"], request.method)
+
+    async def close_live(self):
+        if self._live is not None:
+            live, self._live = self._live, None
+            await live.close()
+
+    async def live_lifecycle(self, app):
+        async def expire():
+            while True:
+                await asyncio.sleep(1)
+                async with self._live_lock:
+                    if self._live is not None and time.monotonic() - self._live.last_access > IDLE_TIMEOUT:
+                        await self.close_live()
+
+        task = asyncio.create_task(expire())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await self.close_live()
 
     async def handle(self, request):
         _LOGGER.info("Playback request method=%s", request.method)
@@ -105,6 +154,9 @@ class RecordingService:
             # 長さの照会を省く HEAD では Content-Length を捏造しない。
             _LOGGER.info("Playback HEAD status=200")
             return web.Response(status=200, headers=MEDIA_HEADERS)
+        # Starting a different playback releases a previous rolling HLS session.
+        async with self._live_lock:
+            await self.close_live()
         # Kodi may cancel an initial probe and immediately open the stream again.
         # Wait briefly for the cancelled upstream context to finish; never run two
         # upstream transfers concurrently.
@@ -125,9 +177,7 @@ class RecordingService:
                 stage = "source_setup"
                 # Resource.cleartext_size は DLNA の復号後サイズ。res@size は暗号化
                 # HTTP 本体のサイズであり転用しない。長さが正確に分かる場合だけ通知。
-                reported_size = selected.cleartext_size
-                expected = (reported_size if type(reported_size) is int
-                            and 0 < reported_size <= 2**63 - 1 else None)
+                expected = reported_size(selected.cleartext_size)
                 if expected is not None:
                     response.content_length = expected
                 _LOGGER.info("Playback metadata resolved content_length=%s",

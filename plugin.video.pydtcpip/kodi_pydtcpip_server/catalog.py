@@ -64,7 +64,8 @@ async def catalog(config: Config, url: str, *, library=None) -> list[Entry]:
                             duration = (reported_duration(item.original_resource.attributes.get("duration"))
                                         or reported_duration(item.duration))
                             entry = Entry(item.title or item.id,
-                                          recording_uri(config, selection, duration),
+                                          recording_uri(config, selection, duration,
+                                                        item.original_resource.cleartext_size),
                                           False, int(duration) if duration else None)
                         else:
                             continue

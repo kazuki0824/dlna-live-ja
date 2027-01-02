@@ -97,49 +97,95 @@ def contracts(root):
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         config = Config("127.0.0.1", port)
-        data = b"\x47" + b"\x00" * 187
+        # Generate a short, unprotected fixture with more than one HLS segment.
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "test.ts"
+            subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                            "-i", "testsrc2=size=160x90:rate=15:duration=9",
+                            "-c:v", "mpeg2video", "-g", "15", "-f", "mpegts", str(fixture)], check=True)
+            data = fixture.read_bytes()
         calls = []
 
         async def resolve(selection):
             calls.append(selection)
-            return types.SimpleNamespace(cleartext_size=len(data) if selection.object_id == "known" else None)
+            return types.SimpleNamespace(cleartext_size=len(data) if selection.object_id.startswith("known") else None)
 
         def source_factory(config, selected):
             async def source(on_data):
-                await on_data(data)
+                for pos in range(0, len(data), 32768):
+                    await on_data(data[pos:pos+32768])
                 return len(data)
             return source
 
         runner = await start(config, resolve=resolve, source_factory=source_factory)
         try:
             async with ClientSession() as client:
-                for object_id in ("unknown", "known"):
+                for object_id, size, duration in (
+                    ("known-duration", len(data), Decimal("9")),
+                    ("known-no-duration", len(data), None),
+                    ("unknown-duration", None, Decimal("9")),
+                    ("unknown-no-duration", None, None),
+                ):
                     selection = Selection("test-recorder", object_id)
-                    manifest = recording_uri(config, selection, Decimal("8.021"))
-                    async with client.head(manifest) as response:
+                    url = recording_uri(config, selection, duration, size)
+                    before = len(calls)
+                    async with client.head(url) as response:
                         assert response.status == 200
-                        size = int(response.headers["Content-Length"])
-                    async with client.get(manifest) as response:
-                        assert response.status == 200
-                        body = await response.text()
-                        assert len(body.encode()) == size
-                        assert "#EXT-X-TARGETDURATION:9" in body and "#EXTINF:8.021," in body
-                        assert body.endswith("#EXT-X-ENDLIST\n")
-                        segment = next(line for line in body.splitlines() if line.startswith("http://"))
-                    assert len(calls) == (1 if object_id == "known" else 0)
-                    async with client.get(segment, headers={"Range": "bytes=0-"}) as response:
-                        assert response.status == 200
-                        assert (response.headers.get("Content-Length") == str(len(data))) == (object_id == "known")
-                        assert await response.read() == data
+                    assert len(calls) == before
+                    if size is not None:
+                        assert url.endswith("/stream.ts")
+                        async with client.get(url, headers={"Range": "bytes=0-"}) as response:
+                            assert response.status == 200
+                            assert response.headers["Content-Length"] == str(size)
+                            assert await response.read() == data
+                    elif duration:
+                        assert url.endswith("/9/index.m3u8")
+                        async with client.get(url) as response:
+                            assert response.status == 200
+                            body = await response.text()
+                            assert len(body.encode()) == int(response.headers["Content-Length"])
+                            assert "#EXTINF:9," in body and body.endswith("#EXT-X-ENDLIST\n")
+                            segment = next(line for line in body.splitlines() if line.startswith("http://"))
+                        async with client.get(segment) as response:
+                            assert response.status == 200
+                            assert "Content-Length" not in response.headers
+                            assert await response.read() == data
+                    else:
+                        assert url.endswith("/live/index.m3u8")
+                        seen = set()
+                        async with asyncio.timeout(45):
+                            while True:
+                                async with client.get(url) as response:
+                                    assert response.status == 200
+                                    text = await response.text()
+                                    assert len(text.encode()) == int(response.headers["Content-Length"])
+                                for segment in text.splitlines():
+                                    if segment.startswith("http://") and segment not in seen:
+                                        async with client.get(segment) as response:
+                                            assert response.status == 200
+                                            assert (await response.read())[0] == 0x47
+                                        seen.add(segment)
+                                if text.endswith("#EXT-X-ENDLIST\n"):
+                                    break
+                                await asyncio.sleep(0.25)
+                        assert len(seen) >= 2
+                        # After consuming the last segment, replay begins from a
+                        # new session and the old session's segment is unavailable.
+                        async with client.get(url) as response:
+                            assert response.status == 200
+                            replay = await response.text()
+                        replay_segment = next(line for line in replay.splitlines() if line.startswith("http://"))
+                        assert replay_segment not in seen and replay_segment.endswith("/seg-0.ts")
+                        async with client.get(next(iter(seen))) as response:
+                            assert response.status == 404
                     assert calls[-1] == selection
-                assert recording_uri(config, Selection("test-recorder", "unknown"), None).endswith("/stream.ts")
-                async with client.get(manifest.replace("/8.021/", "/0/")) as response:
+                async with client.get(recording_uri(config, Selection("test-recorder", "unknown"), Decimal("9"), None).replace("/9/", "/0/")) as response:
                     assert response.status == 404
         finally:
             await runner.cleanup()
 
     asyncio.run(http_contract())
-    print("PASS: standard source registration, preservation/idempotence, HLS manifest HEAD/GET, known/unknown TS EOF")
+    print("PASS: source registration, all four HTTP paths and rolling HLS EOF")
 
 
 
